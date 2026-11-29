@@ -105,7 +105,11 @@ pub fn m4nd4l0r4_dihedral_brush_mask64(idx: u64, sym_order: u64) -> u64 {
         let opp = (cnt - local) % cnt;
         return (1u64 << (off + local)) | (1u64 << (off + opp));
     }
-    let step = if sym_order >= cnt { 1 } else { (cnt / sym_order).max(1) };
+    let step = if sym_order >= cnt {
+        1
+    } else {
+        (cnt / sym_order).max(1)
+    };
     let mut mask = 1u64 << (off + local);
     let mut k = 1u64;
     while k < cnt {
@@ -129,13 +133,146 @@ pub fn m4nd4l0r4_trit_pack_fpq64(pos_mask: u64, neg_mask: u64) -> u64 {
     let active = pos_cnt + neg_cnt;
     let signed_sum = (pos_cnt as i64) - (neg_cnt as i64);
     let net_biased = (signed_sum + 64) as u64;
-    let sig = clean_pos
-        .wrapping_mul(0x9E37_79B9_7F4A_7C15)
-        ^ clean_neg.wrapping_mul(0xBF58_476D_1CE4_E5B9).rotate_left(17);
+    let sig = clean_pos.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ clean_neg
+            .wrapping_mul(0xBF58_476D_1CE4_E5B9)
+            .rotate_left(17);
     let sig28 = (sig ^ (sig >> 28)) & 0x0FFF_FFFF;
     let denom = 64u64;
     let packed_pq = ((net_biased & 0x3FF) << 10) | (denom & 0x3FF);
     (sig28 << 36) | ((active & 0xFFFF) << 20) | packed_pq
+}
+
+pub const PHX_MAGIC: [u8; 4] = [b'P', b'H', b'X', 0x62];
+pub const PHX_SEAL_BYTE: u8 = 0x62;
+pub const PHX_SEAL_INIT: u64 = 0x6262_6262_6262_6262;
+pub const PHX_GOLDEN_MUL: u64 = 0x9E37_79B9_7F4A_7C15;
+
+#[inline]
+const fn gcd_u8(mut a: u8, mut b: u8) -> u8 {
+    while b != 0 {
+        let r = a % b;
+        a = b;
+        b = r;
+    }
+    if a == 0 {
+        1
+    } else {
+        a
+    }
+}
+
+/// Exact `PHX v1.0` Gate-0x62 Continuity Seal over the 56-byte frame prefix (`bytes[63] == 0x62`).
+#[inline]
+pub const fn phx64_compute_seal_0x62(prefix56: &[u8; 56]) -> u64 {
+    let mut acc = PHX_SEAL_INIT;
+    let mut i = 0usize;
+    while i < 7 {
+        let off = i * 8;
+        let w = u64::from_le_bytes([
+            prefix56[off],
+            prefix56[off + 1],
+            prefix56[off + 2],
+            prefix56[off + 3],
+            prefix56[off + 4],
+            prefix56[off + 5],
+            prefix56[off + 6],
+            prefix56[off + 7],
+        ]);
+        acc = (acc ^ w).wrapping_mul(PHX_GOLDEN_MUL);
+        acc = acc.rotate_left(13) ^ (acc >> 7);
+        i += 1;
+    }
+    (acc & 0x00FF_FFFF_FFFF_FFFF) | ((PHX_SEAL_BYTE as u64) << 56)
+}
+
+/// Encodes a 64-petal M4ND4L0R4 optical-LoRA state (`pos_mask`, `neg_mask`, `page_idx`) into a
+/// bit-identical `PHX v1.0` 64-byte `PhxFrame64` (`Gate-0x62`, `FP_OPS = 0`), placing the 64 petal
+/// trits in Base-243 trits `0..64` (bytes `16..29`) and neutral `0` (`121`) across trits `64..200`.
+pub fn m4nd4l0r4_encode_phx_frame64(pos_mask: u64, neg_mask: u64, page_idx: u8) -> [u8; 64] {
+    let clean_pos = pos_mask & !neg_mask;
+    let clean_neg = neg_mask & !pos_mask;
+    let active = (clean_pos.count_ones() + clean_neg.count_ones()) as u8;
+    let (rp, rq) = if active == 0 {
+        (0u8, 1u8)
+    } else {
+        let g = gcd_u8(active, 64);
+        (active / g, 64 / g)
+    };
+    let fpq64 = m4nd4l0r4_trit_pack_fpq64(clean_pos, clean_neg);
+
+    let mut prefix = [0u8; 56];
+    prefix[0..4].copy_from_slice(&PHX_MAGIC);
+    prefix[4] = (1u8 << 5) | 2u8; // PHX v1 | PhxOp::Pack (2)
+    prefix[5] = page_idx & 0x0F; // HumanLens::Universal (0) | depth = page_idx
+    prefix[6] = rp;
+    prefix[7] = rq;
+    prefix[8..12].copy_from_slice(&((fpq64 & 0xFFFF_FFFF) as u32).to_le_bytes());
+    prefix[12..16].copy_from_slice(&((fpq64 >> 32) as u32).to_le_bytes());
+
+    let mut trits = [0i8; 200];
+    let mut i = 0usize;
+    while i < 64 {
+        let bit = 1u64 << i;
+        if (clean_pos & bit) != 0 {
+            trits[i] = 1;
+        } else if (clean_neg & bit) != 0 {
+            trits[i] = -1;
+        }
+        i += 1;
+    }
+
+    let mut b = 0usize;
+    while b < 40 {
+        let base = b * 5;
+        let d0 = (trits[base] + 1) as u8;
+        let d1 = (trits[base + 1] + 1) as u8;
+        let d2 = (trits[base + 2] + 1) as u8;
+        let d3 = (trits[base + 3] + 1) as u8;
+        let d4 = (trits[base + 4] + 1) as u8;
+        prefix[16 + b] = d0 + 3 * d1 + 9 * d2 + 27 * d3 + 81 * d4;
+        b += 1;
+    }
+
+    let seal = phx64_compute_seal_0x62(&prefix);
+    let mut out = [0u8; 64];
+    out[0..56].copy_from_slice(&prefix);
+    out[56..64].copy_from_slice(&seal.to_le_bytes());
+    out
+}
+
+/// Verifies a `PhxFrame64` (`PHX\x62`, version 1, `q >= 1`, Base-243 `0..=242`, `bytes[63] == 0x62`, and exact seal).
+pub fn m4nd4l0r4_verify_phx_frame64(frame: &[u8; 64]) -> bool {
+    if frame[0..4] != PHX_MAGIC
+        || (frame[4] >> 5) != 1
+        || frame[7] == 0
+        || frame[63] != PHX_SEAL_BYTE
+    {
+        return false;
+    }
+    let mut i = 16usize;
+    while i < 56 {
+        if frame[i] >= 243 {
+            return false;
+        }
+        i += 1;
+    }
+    let mut prefix = [0u8; 56];
+    prefix.copy_from_slice(&frame[0..56]);
+    let expected = phx64_compute_seal_0x62(&prefix);
+    let got = u64::from_le_bytes([
+        frame[56], frame[57], frame[58], frame[59], frame[60], frame[61], frame[62], frame[63],
+    ]);
+    got == expected
+}
+
+/// Formats a 64-byte `PhxFrame64` into lowercase 128-char hex (`FP_OPS = 0`).
+pub fn phx_frame64_to_hex(frame: &[u8; 64]) -> String {
+    let mut s = String::with_capacity(128);
+    for &b in frame {
+        let _ = write!(s, "{b:02x}");
+    }
+    s
 }
 
 /// Maps petal index `0..63` back to `(ring, sector, ring_count)`.
@@ -256,20 +393,10 @@ pub fn render_mandala_svg(
 ) -> String {
     let (bg, stroke, col_pos, col_neg, col_zero, title_col) = match style {
         MandalaSvgStyle::Printable => (
-            "#ffffff",
-            "#111111",
-            "#ffdf9e",
-            "#bfe4ff",
-            "#ffffff",
-            "#111111",
+            "#ffffff", "#111111", "#ffdf9e", "#bfe4ff", "#ffffff", "#111111",
         ),
         MandalaSvgStyle::StainedGlass => (
-            "#05060a",
-            "#4ecdc4",
-            "#ff9f1c",
-            "#0066ff",
-            "#0b121c",
-            "#e6f4ff",
+            "#05060a", "#4ecdc4", "#ff9f1c", "#0066ff", "#0b121c", "#e6f4ff",
         ),
     };
     let (pos_mask, neg_mask) = masks_from_trits(trits);
@@ -340,11 +467,12 @@ pub fn render_mandala_svg(
         let x0o = cx + (r1 * c0) / 256;
         let y0o = cy + (r1 * s0) / 256;
 
-        let r_peak = r1 + match page {
-            MandalaPage::Bolyai64 => 8,
-            MandalaPage::Chladni64 => 6,
-            _ => 0,
-        };
+        let r_peak = r1
+            + match page {
+                MandalaPage::Bolyai64 => 8,
+                MandalaPage::Chladni64 => 6,
+                _ => 0,
+            };
         let xmo = cx + (r_peak * cm) / 256;
         let ymo = cy + (r_peak * sm) / 256;
 
@@ -426,9 +554,13 @@ mod tests {
     #[test]
     fn svg_exports_printable_and_stained_glass_without_purple() {
         let trits = default_page_trits(MandalaPage::Lotus64);
-        let print_svg = render_mandala_svg(MandalaPage::Lotus64, &trits, MandalaSvgStyle::Printable);
-        let dark_svg =
-            render_mandala_svg(MandalaPage::Chladni64, &trits, MandalaSvgStyle::StainedGlass);
+        let print_svg =
+            render_mandala_svg(MandalaPage::Lotus64, &trits, MandalaSvgStyle::Printable);
+        let dark_svg = render_mandala_svg(
+            MandalaPage::Chladni64,
+            &trits,
+            MandalaSvgStyle::StainedGlass,
+        );
         assert!(print_svg.contains("M4ND4L0R4"));
         assert!(dark_svg.contains(LOVE_SEAL));
         assert!(!dark_svg.to_ascii_lowercase().contains("#9558b2"));
@@ -441,5 +573,30 @@ mod tests {
         assert_eq!(trig_q8(90), (0, 256));
         assert_eq!(trig_q8(180), (-256, 0));
         assert_eq!(trig_q8(270), (0, -256));
+    }
+
+    #[test]
+    fn m4nd4l0r4_phx_frame64_encodes_verifies_and_seals_gate_0x62() {
+        for page_idx in 0u64..4 {
+            let page = MandalaPage::from_index(page_idx);
+            let trits = default_page_trits(page);
+            let (pos_mask, neg_mask) = masks_from_trits(&trits);
+            let frame = m4nd4l0r4_encode_phx_frame64(pos_mask, neg_mask, page_idx as u8);
+            assert!(m4nd4l0r4_verify_phx_frame64(&frame));
+            assert_eq!(&frame[0..4], b"PHX\x62");
+            assert_eq!(frame[63], 0x62);
+            // Bytes 29..56 are trits 65..200 -> neutral 121
+            assert!(frame[29..56].iter().all(|&b| b == 121));
+            assert_eq!(phx_frame64_to_hex(&frame).len(), 128);
+            let mut tampered = frame;
+            tampered[16] ^= 1;
+            assert!(!m4nd4l0r4_verify_phx_frame64(&tampered));
+        }
+        // Cross-language bit-identical vector (Rust == Go ultrawire == Python == phx-core)
+        let cross = m4nd4l0r4_encode_phx_frame64(0x0000_AAAA_5555_00FE, 0x5555_0000_AAAA_0000, 0);
+        assert_eq!(
+            phx_frame64_to_hex(&cross),
+            "5048586222002740401c71025077c2a6f186793db63c92d497681e5b6f7979797979797979797979797979797979797979797979797979795d8f238ae8fee262"
+        );
     }
 }
