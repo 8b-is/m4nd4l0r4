@@ -17,7 +17,9 @@ cargo run --release -- --page 0 --printable --export-svg out/lotus_64.svg
 - `4` coloring-book pages: `lotus_64`, `chladni_64`, `bolyai_64`, `wind_wheel_64`.
 - `3` ternary Optical LoRA crayons: `+1` Golden Amber (`t+` Left Eye), `-1` Cobalt Blue (`t-` Right Eye), `0` Uncolored Line-Art Outline (visible cleanly across both eyes).
 - Exports zero-purple printable black-on-white SVGs and dark stained-glass SVGs.
-- Live interactive cockpit in `web/index.html`, `https://viz.vaked.dev/glass`, and `8b-is/dyad-mapping` (`:9120/glass`).
+- **Bit-Exact `PhxFrame64` (`Gate-0x62`) Bridge:** Maps 64-petal `(pos_mask, neg_mask)` masks into sealed 64-byte PHX capsules with locked 3-way Rust ↔ Go parity (`pos=0x0000AAAA555500FE`, `neg=0x55550000AAAA0000` → `seal=0x62e2fee88a238f5d`).
+- **`v0.1.1` Streaming CLI:** Single-pass `env::args().skip(1)` parsing, hoisted `count_ones()`, and buffered `stdout().lock()` writer (`6/6` release tests, `0` Clippy warnings).
+- Live interactive cockpit in `web/index.html`, https://viz.vaked.dev/glass, `8b-is/dyad-mapping` (`:9120/glass`), and Hugging Face dataset config `mandala_optical_lora` on https://huggingface.co/datasets/eightb/ultradogfood-unified.
 
 ## `g8t.is` Zero-Float Capsules (`domain: m4nd4l0r4`)
 
