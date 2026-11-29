@@ -1,0 +1,14 @@
+[package]
+name = "m4nd4l0r4"
+version = "0.1.0"
+edition = "2021"
+description = "M4ND4L0R4: zero-float 64-petal sacred-geometry Mandala Coloring Book & 1.58-bit Space-Time Optical LoRA engine (8b-is)"
+license = "Apache-2.0"
+
+[lib]
+name = "m4nd4l0r4"
+path = "src/lib.rs"
+
+[[bin]]
+name = "m4nd4l0r4"
+path = "src/main.rs"
