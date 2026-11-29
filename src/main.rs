@@ -7,36 +7,36 @@ use m4nd4l0r4::{
 };
 use std::env;
 use std::fs;
+use std::io::{self, BufWriter, Write};
 use std::path::PathBuf;
 
 fn main() {
-    let args: Vec<String> = env::args().collect();
     let mut page_idx = 0u64;
     let mut style = MandalaSvgStyle::StainedGlass;
     let mut out_svg: Option<PathBuf> = None;
     let mut as_json = false;
 
-    let mut i = 1usize;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--page" if i + 1 < args.len() => {
-                page_idx = args[i + 1].parse().unwrap_or(0);
-                i += 1;
+    let mut args = env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--page" => {
+                if let Some(val) = args.next() {
+                    page_idx = val.parse().unwrap_or(0);
+                }
             }
             "--printable" => style = MandalaSvgStyle::Printable,
-            "--export-svg" if i + 1 < args.len() => {
-                out_svg = Some(PathBuf::from(&args[i + 1]));
-                i += 1;
-            }
+            "--export-svg" => out_svg = args.next().map(PathBuf::from),
             "--json" => as_json = true,
             _ => {}
         }
-        i += 1;
     }
 
     let page = MandalaPage::from_index(page_idx);
     let trits = default_page_trits(page);
     let (pos_mask, neg_mask) = masks_from_trits(&trits);
+    let pos_count = pos_mask.count_ones();
+    let neg_count = neg_mask.count_ones();
+
     let fpq64 = m4nd4l0r4_trit_pack_fpq64(pos_mask, neg_mask);
     let phx_frame = m4nd4l0r4_encode_phx_frame64(pos_mask, neg_mask, (page_idx % 4) as u8);
     let phx_hex = phx_frame64_to_hex(&phx_frame);
@@ -61,24 +61,31 @@ fn main() {
         fs::write(&path, svg).expect("write SVG");
     }
 
+    let stdout = io::stdout();
+    let mut out = BufWriter::new(stdout.lock());
     if as_json {
-        println!(
+        let _ = writeln!(
+            out,
             "{{\"ok\":true,\"page\":\"{}\",\"title\":\"{}\",\"pos_count\":{},\"neg_count\":{},\"fpq64\":\"0x{fpq64:016X}\",\"phx64_seal\":\"0x{phx_seal:016x}\",\"phx64_hex\":\"{phx_hex}\",\"sym7_mask\":\"0x{sym7:016X}\",\"seal\":\"{LOVE_SEAL}\"}}",
             page.slug(),
             page.title(),
-            pos_mask.count_ones(),
-            neg_mask.count_ones()
+            pos_count,
+            neg_count,
         );
     } else {
-        println!("M4ND4L0R4 ZERO-FLOAT SACRED GEOMETRY ({LOVE_SEAL})");
-        println!("  page     : {}", page.title());
-        println!(
-            "  crayons  : +1={} Amber | -1={} Cobalt | 0={} Line-Art",
-            pos_mask.count_ones(),
-            neg_mask.count_ones(),
-            64 - pos_mask.count_ones() - neg_mask.count_ones()
+        let zero_count = 64 - pos_count - neg_count;
+        let _ = writeln!(
+            out,
+            "M4ND4L0R4 ZERO-FLOAT SACRED GEOMETRY ({LOVE_SEAL})\n\
+               page     : {}\n\
+               crayons  : +1={} Amber | -1={} Cobalt | 0={} Line-Art\n\
+               fpq64    : 0x{fpq64:016X} (sym7_mask=0x{sym7:016X})\n\
+               phx64    : seal=0x{phx_seal:016x} ({phx_hex})",
+            page.title(),
+            pos_count,
+            neg_count,
+            zero_count,
         );
-        println!("  fpq64    : 0x{fpq64:016X} (sym7_mask=0x{sym7:016X})");
-        println!("  phx64    : seal=0x{phx_seal:016x} ({phx_hex})");
     }
+    let _ = out.flush();
 }
